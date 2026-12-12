@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Výpisy do Money S3</title>
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6a66; --line: #e2e0da;
+    --accent: #1f5c4a; --accent-ink: #ffffff; --in: #1f7a4d; --out: #b3402f; --warn: #a86a00; --warn-bg: #fff6e0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161615; --panel: #20201e; --ink: #ecebe6; --muted: #9c9a93; --line: #34332f;
+      --accent: #5fb394; --accent-ink: #0f1a16; --in: #6cc596; --out: #ef8a78; --warn: #e7b250; --warn-bg: #2e2715;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161615; --panel: #20201e; --ink: #ecebe6; --muted: #9c9a93; --line: #34332f;
+    --accent: #5fb394; --accent-ink: #0f1a16; --in: #6cc596; --out: #ef8a78; --warn: #e7b250; --warn-bg: #2e2715;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+  .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 28px 16px; text-align: center; cursor: pointer; }
+  .drop.over { border-color: var(--accent); }
+  .drop strong { display: block; font-size: 16px; margin-bottom: 4px; }
+  .drop span { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+  .grid.g3 { grid-template-columns: repeat(3, 1fr); }
+  @media (max-width: 640px) { .grid.g3 { grid-template-columns: 1fr; } }
+  label { display: block; font-size: 13px; color: var(--muted); }
+  label input, label select { display: block; width: 100%; margin-top: 4px; }
+  input, select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+  input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .files { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chip { background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 13px; }
+  .warn { background: var(--warn-bg); color: var(--warn); border-radius: 8px; padding: 10px 12px; margin-top: 12px; font-size: 14px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .totals { display: flex; gap: 16px; flex-wrap: wrap; font-size: 14px; color: var(--muted); }
+  .totals b { color: var(--ink); }
+  button { font: inherit; border-radius: 8px; padding: 8px 14px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .tablewrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 1050px; font-size: 13px; }
+  th { text-align: left; font-weight: 600; color: var(--muted); padding: 6px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  td { padding: 3px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  td input, td select { width: 100%; padding: 4px 6px; font-size: 13px; }
+  td.num input { text-align: right; font-variant-numeric: tabular-nums; }
+  td.dir select { font-weight: 600; }
+  td.dir select.in { color: var(--in); } td.dir select.out { color: var(--out); }
+  tr.off td { opacity: .4; }
+  .src { color: var(--muted); font-size: 11px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
+  details { margin-top: 12px; } summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  pre { white-space: pre-wrap; font-size: 12px; max-height: 320px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 6px; }
+  .empty { color: var(--muted); text-align: center; padding: 24px; }
+  .help { color: var(--muted); font-size: 13px; }
+  .help ol { margin: 6px 0 0; padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bankovní výpisy do Money S3</h1>
+  <p class="sub">PDF výpis z Komerční banky nebo Raiffeisenbank převede na XML pro import bankovních dokladů. Vše běží jen v tomto prohlížeči, nic se nikam neodesílá.</p>
+
+  <section class="panel">
+    <div class="drop" id="drop" tabindex="0" role="button">
+      <strong>Přetáhni sem PDF výpisy</strong>
+      <span>nebo klikni a vyber soubory (může jich být víc najednou)</span>
+      <input type="file" id="file" accept="application/pdf,.pdf" multiple hidden>
+    </div>
+    <div class="files" id="files"></div>
+    <div id="warnings"></div>
+  </section>
+
+  <section class="panel">
+    <div class="grid g3">
+      <label>KB – zkratka účtu v Money
+        <input id="zkratKB" maxlength="10" placeholder="např. KB">
+      </label>
+      <label>KB – první číslo příjmů
+        <input id="cisloKB_P" maxlength="10" placeholder="např. BP260001">
+      </label>
+      <label>KB – první číslo výdajů
+        <input id="cisloKB_V" maxlength="10" placeholder="např. BV260001">
+      </label>
+      <label>RB – zkratka účtu v Money
+        <input id="zkratRB" maxlength="10" placeholder="např. RB">
+      </label>
+      <label>RB – první číslo příjmů
+        <input id="cisloRB_P" maxlength="10" placeholder="např. RP260001">
+      </label>
+      <label>RB – první číslo výdajů
+        <input id="cisloRB_V" maxlength="10" placeholder="např. RV260001">
+      </label>
+      <label>Předkontace příjmů (nepovinné)
+        <input id="prkont_P" maxlength="10" placeholder="zkratka předkontace">
+      </label>
+      <label>Předkontace výdajů (nepovinné)
+        <input id="prkont_V" maxlength="10" placeholder="zkratka předkontace">
+      </label>
+    </div>
+    <p class="help">Zkratku účtu najdeš v Money v <i>Seznamy → Bankovní účty a pokladny</i>. Podle ní Money pozná, ke kterému účtu doklady patří.<br>
+      Příjmy a výdaje mají každý svou číselnou řadu a další doklad je vždy o 1 vyšší (BV260001, BV260002, …). Zadej čísla, která v Money následují po posledním příjmovém a výdajovém dokladu. Po stažení XML si stránka sama nastaví čísla pro příští výpis.</p>
+  </section>
+
+  <section class="panel">
+    <div class="bar">
+      <div class="totals" id="totals"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <select id="pick" disabled title="Které pohyby zahrnout do XML">
+          <option value="all">Vybrat vše</option>
+          <option value="in">Jen příjmy</option>
+          <option value="out">Jen výdaje</option>
+        </select>
+        <button id="clear" disabled>Vymazat</button>
+        <button id="download" class="primary" disabled>Stáhnout XML pro Money</button>
+      </div>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr>
+          <th style="width:28px" title="Zahrnout do XML">✓</th>
+          <th style="width:90px">Doklad</th>
+          <th style="width:110px">Datum</th>
+          <th style="width:104px">Směr</th>
+          <th style="width:110px">Částka</th>
+          <th style="width:150px">Protiúčet</th>
+          <th style="width:70px">Kód b.</th>
+          <th style="width:100px">VS</th>
+          <th style="width:60px">KS</th>
+          <th style="width:90px">SS</th>
+          <th>Popis / protistrana</th>
+          <th style="width:60px">Výpis</th>
+          <th style="width:60px">Účet</th>
+        </tr></thead>
+        <tbody id="rows"><tr><td colspan="13" class="empty">Zatím žádné pohyby. Nahraj PDF výpis.</td></tr></tbody>
+      </table>
+    </div>
+    <details>
+      <summary>Text vytažený z PDF (pro kontrolu, když něco nesedí)</summary>
+      <pre id="raw"></pre>
+    </details>
+  </section>
+
+  <section class="panel help">
+    <b>Import do Money S3</b>
+    <ol>
+      <li>Stáhni XML tlačítkem výše a zkontroluj tabulku – hlavně částky a směr (příjem/výdej).</li>
+      <li>V Money otevři <i>Účetnictví → Banka → Bankovní doklady</i>.</li>
+      <li>Zvol <i>XML přenosy → Import z XML</i> a vyber stažený soubor (konfigurace pro bankovní doklady, obvykle <i>_BD</i>).</li>
+      <li>Před prvním importem si udělej zálohu agendy.</li>
+    </ol>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+// Worker přes blob, aby to fungovalo i při otevření souboru z disku (file://)
+const workerReady = fetch(WORKER_URL).then(r => r.blob()).then(b => {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(b);
+}).catch(() => { pdfjsLib.GlobalWorkerOptions.workerSrc = WORKER_URL; });
+
+const $ = id => document.getElementById(id);
+const state = { rows: [], files: [], raw: [], warnings: [] };
+
+// ---------- nastavení ----------
+const SETTINGS = ['zkratKB', 'zkratRB', 'cisloKB_P', 'cisloKB_V', 'cisloRB_P', 'cisloRB_V', 'prkont_P', 'prkont_V'];
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem('vypisy-money-s3') || '{}');
+    SETTINGS.forEach(k => { if (s[k] != null) $(k).value = s[k]; });
+  } catch (e) {}
+  if (!$('zkratKB').value) $('zkratKB').value = 'KB';
+  if (!$('zkratRB').value) $('zkratRB').value = 'RB';
+}
+function saveSettings() {
+  try {
+    const s = {}; SETTINGS.forEach(k => s[k] = $(k).value.trim());
+    localStorage.setItem('vypisy-money-s3', JSON.stringify(s));
+  } catch (e) {}
+}
+SETTINGS.forEach(k => $(k).addEventListener('input', () => { saveSettings(); updateTotals(); }));
+
+// ---------- čísla dokladů: každý další o 1 vyšší, zachová předponu i počet číslic ----------
+function nextNo(s) {
+  const m = String(s).match(/^(.*?)(\d+)$/);
+  if (!m) return s + '1';
+  return m[1] + String(BigInt(m[2]) + 1n).padStart(m[2].length, '0');
+}
+// řada = banka + příjem/výdej, např. „RB_V“
+const seriesOf = r => r.bank + (r.vydej ? '_V' : '_P');
+const SERIES_NAME = { KB_P: 'KB příjmy', KB_V: 'KB výdaje', RB_P: 'RB příjmy', RB_V: 'RB výdaje' };
+// přiřadí čísla zahrnutým pohybům (v pořadí podle data, každá řada zvlášť)
+function assignNumbers() {
+  const cur = {};
+  for (const k of Object.keys(SERIES_NAME)) cur[k] = $('cislo' + k).value.trim();
+  const nums = new Map();
+  for (const r of state.rows) {
+    const k = seriesOf(r);
+    if (!r.on || !cur[k]) continue;
+    nums.set(r, cur[k]);
+    cur[k] = nextNo(cur[k]);
+  }
+  return { nums, next: cur };
+}
+
+// ---------- čtení PDF ----------
+async function pdfLines(file) {
+  await workerReady;
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const lines = [];
+  for (let p = 1; p <= pdf.numPages; p++) {
+    const page = await pdf.getPage(p);
+    const tc = await page.getTextContent();
+    // svislý (otočený) text na okraji stránky vynechat
+    const items = tc.items.filter(i => i.str && i.str.trim() && Math.abs(i.transform[1]) < 0.01).map(i => ({
+      x: i.transform[4], y: i.transform[5], w: i.width, h: Math.abs(i.transform[3]) || 8, s: i.str
+    }));
+    // seskupit do řádků podle y
+    items.sort((a, b) => b.y - a.y || a.x - b.x);
+    const pageLines = [];
+    for (const it of items) {
+      const tol = Math.max(2, it.h * 0.45);
+      let ln = pageLines.find(l => Math.abs(l.y - it.y) <= tol);
+      if (!ln) { ln = { y: it.y, page: p, items: [] }; pageLines.push(ln); }
+      ln.items.push(it);
+    }
+    pageLines.sort((a, b) => b.y - a.y);
+    for (const ln of pageLines) {
+      ln.items.sort((a, b) => a.x - b.x);
+      let text = '', prevEnd = null;
+      for (const it of ln.items) {
+        // mezera mezi samostatnými kusy textu (sloupci), i když na sebe těsně navazují
+        if (prevEnd !== null) text += (it.x - prevEnd > it.h * 1.2) ? '   ' : (it.x - prevEnd > -0.5 && !/\s$/.test(text) && !/^\s/.test(it.s) ? ' ' : '');
+        text += it.s; prevEnd = it.x + it.w;
+      }
+      ln.text = text.replace(/\s+$/, '');
+      lines.push(ln);
+    }
+  }
+  return lines;
+}
+
+// ---------- rozpoznání ----------
+const RE_DATE = /\b(\d{1,2})\.\s?(\d{1,2})\.\s?(\d{4}|\d{2})\b/;
+// částka: tisíce oddělené mezerou, desetinná čárka (KB) i tečka (RB)
+const RE_AMOUNT = /(?<![\d\/\-.,])([+\-−]?\s?\d{1,3}(?:[   ]\d{3})*[.,]\d{2})(?:\s?(?:CZK|Kč|EUR|USD))?(?![\d\/.,])/g;
+const RE_ACC = /(?<![\d-])((?:\d{1,6}-)?\d{2,10})\s?\/\s?(\d{4})(?!\d)/g;
+const RE_IBAN = /\b([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}(?:\s?[A-Z0-9]{1,4})?)\b/;
+
+function toISO(m) {
+  let [, d, mo, y] = m; if (y.length === 2) y = '20' + y;
+  return `${y}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`;
+}
+function parseAmount(s) {
+  const neg = /^[-−]/.test(s.trim());
+  const n = parseFloat(s.replace(/[^\d,.]/g, '').replace(',', '.'));
+  return neg ? -n : n;
+}
+function detectBank(text) {
+  if (/Raiffeisen|\/\s?5500\b|RZBC/i.test(text)) return 'RB';
+  if (/Komer[čc]n[íi]\s+banka|KOMBCZPP|\/\s?0100\b/i.test(text)) return 'KB';
+  return '';
+}
+function findOwnAccount(lines) {
+  for (const l of lines.slice(0, 40)) {
+    if (/(č[íi]slo\s+[úu][čc]tu|[úu][čc]et\s*:|IBAN)/i.test(l.text)) {
+      RE_ACC.lastIndex = 0; const m = RE_ACC.exec(l.text);
+      if (m) return m[1].replace(/^0+-/, '') + '/' + m[2];
+    }
+  }
+  return '';
+}
+function findStatementNo(lines) {
+  for (const l of lines.slice(0, 60)) {
+    const m = l.text.match(/(?:v[ýy]pis(?:u)?\s*(?:z\s+[úu][čc]tu\s*)?(?:č(?:íslo|\.)?|number)|po[řr]adov[ée]\s+[čc](?:[íi]slo|\.)(?:\s*v[ýy]pisu)?|[čc][íi]slo\s+v[ýy]pisu)\s*[:.]?\s*(\d{1,4})(?:\s*\/\s*\d{4})?/i);
+    if (m) return m[1];
+  }
+  return '';
+}
+// sloupce Připsáno / Odepsáno (pokud je výpis má zvlášť)
+function findColumns(lines) {
+  const cols = {};
+  for (const l of lines) {
+    for (const it of l.items) {
+      const t = it.s.trim();
+      if (/^(odeps[áa]no|debet|v[ýy]daj|odchoz[íi])/i.test(t) && cols.out == null) cols.out = it.x + it.w / 2;
+      if (/^(p[řr]ips[áa]no|kredit|p[řr][íi]jem|p[řr][íi]choz[íi])/i.test(t) && cols.in == null) cols.in = it.x + it.w / 2;
+    }
+    if (cols.out != null && cols.in != null) break;
+  }
+  return cols;
+}
+const STOP = /(po[čc][áa]te[čc]n[íi]|kone[čc]n[ýy]|celkem|z[ůu]statek|obrat|souhrn|strana\s+\d|page\s+\d|v[ýy]pis\s+z\s+[úu][čc]tu|Komer[čc]n[íi]\s+banka,\s*a\.\s*s\.|Raiffeisenbank\s+a\.s\.)/i;
+const HEADER = /(datum.*(popis|transakce|proti)|zaúčtován|valuta.*částka|protiúčet.*symbol)/i;
+
+// součty z hlavičky výpisu pro kontrolu („Příjmy celkem“, „Výdaje celkem“)
+function findTotals(lines) {
+  const pick = re => {
+    for (const l of lines) {
+      const m = l.text.match(re);
+      if (m) { RE_AMOUNT.lastIndex = 0; const a = RE_AMOUNT.exec(l.text.slice(m.index + m[0].length)); if (a) return Math.abs(parseAmount(a[1])); }
+    }
+    return null;
+  };
+  return {
+    in: pick(/(p[řr][íi]jmy\s+celkem|celkem\s+p[řr]ips[áa]no|kreditn[íi]\s+obrat|obrat\s+kredit)/i),
+    out: pick(/(v[ýy]daje\s+celkem|celkem\s+odeps[áa]no|debetn[íi]\s+obrat|obrat\s+debet)/i)
+  };
+}
+
+// Raiffeisenbank: tabulka se sloupci Datum | Kategorie | Typ transakce | VS/KS/SS | Poplatek | Částka,
+// každý pohyb má pod sebou řádky (datum / valuta / kód transakce), (kategorie / protiúčet / název), ...
+function parseRB(lines, own, vypis) {
+  const hdr = lines.find(l => /Kategorie\s+transakce/i.test(l.text) && /Částka/i.test(l.text));
+  if (!hdr) return null;
+  const find = re => hdr.items.find(i => re.test(i.s.trim()));
+  const cCat = find(/^Kategorie/i), cTyp = find(/^Typ/i), cSym = find(/^VS$/i), cFee = find(/^Poplatek/i), cAmt = find(/^Částka/i);
+  if (!cCat || !cTyp || !cSym || !cAmt) return null;
+  const amtRight = cAmt.x + cAmt.w;
+  const colOf = it => {
+    if (it.x + it.w > amtRight - 20) return 'amt';
+    if (it.x < cCat.x - 4) return 'date';
+    if (it.x < cTyp.x - 4) return 'cat';
+    if (it.x < cSym.x - 4) return 'typ';
+    if (!cFee || it.x < cFee.x - 4) return 'sym';
+    return 'fee';
+  };
+  const split = l => {
+    const c = { date: '', cat: '', typ: '', sym: '', fee: '', amt: '' };
+    for (const it of l.items) { const k = colOf(it); c[k] = (c[k] ? c[k] + ' ' : '') + it.s.trim(); }
+    return c;
+  };
+  const isDate = s => /^\d{1,2}\.\s?\d{1,2}\.\s?\d{4}$/.test(s.trim());
+  const isHdr = l => /Kategorie\s+transakce|^Valuta\b|^Kód\s+transakce/i.test(l.text);
+  const STOP_RB = /^(Strana\s+\d|Zpráva pro klienta|Raiffeisenbank a\.s\.,)/i;
+
+  const blocks = []; let cur = null;
+  for (const l of lines.slice(lines.indexOf(hdr) + 1)) {
+    if (isHdr(l) || STOP_RB.test(l.text.trim())) { cur = null; continue; }
+    const c = split(l);
+    RE_AMOUNT.lastIndex = 0;
+    if (isDate(c.date) && RE_AMOUNT.test(c.amt)) { cur = [c]; blocks.push(cur); continue; }
+    if (!cur) continue;
+    // text začínající v prvním sloupci, který není datum ani kód transakce (např. rozpis poplatků) = konec pohybu
+    if (c.date && !isDate(c.date) && !/^\d{6,}$/.test(c.date)) { cur = null; continue; }
+    cur.push(c);
+  }
+
+  return blocks.map(L => {
+    RE_AMOUNT.lastIndex = 0;
+    const am = RE_AMOUNT.exec(L[0].amt), v = parseAmount(am[1]);
+    const kod = (L.find(c => /^\d{6,}$/.test(c.date)) || {}).date || '';
+    const cat0 = L[0].cat;
+    let adUcet = '', adKod = '';
+    const names = [];
+    for (const c of L.slice(1)) {
+      if (!c.cat) continue;
+      RE_ACC.lastIndex = 0; const m = RE_ACC.exec(c.cat);
+      if (m && !adUcet && (m[1].replace(/^0+-/, '') + '/' + m[2]) !== own) { adUcet = m[1]; adKod = m[2]; }
+      else if (!m) names.push(c.cat);
+    }
+    const typ0 = L[0].typ;
+    const msgs = L.slice(1).map(c => c.typ).filter(Boolean);
+    const symAt = i => { const s = (L[i] && L[i].sym || '').replace(/\s/g, ''); return /^\d+$/.test(s) && !/^0+$/.test(s) ? s : ''; };
+    let vs = symAt(0), ks = symAt(1), ss = symAt(2);
+    const lab = (re) => { for (const t of msgs) { const m = t.match(re); if (m) return m[1]; } return ''; };
+    if (!vs) vs = lab(/^VS\s*:\s*(\d+)/i);
+    if (!ks) ks = lab(/^KS\s*:\s*(\d+)/i);
+    if (!ss) ss = lab(/^SS\s*:\s*(\d+)/i);
+    const info = msgs.filter(t => !/^(VS|KS|SS)\s*:\s*\d+$/i.test(t) && !/^PK:/i.test(t));
+    // u plateb kartou je „název protiúčtu“ majitel účtu – podstatný je obchodník v poznámce
+    // u poplatků a úroků je nejvýstižnější typ transakce („Vedení účtu“, „Úrok z úvěru“)
+    const parts = /kartou/i.test(cat0) ? info : /^(Poplatek|Úrok)/i.test(cat0) ? [typ0, ...info] : [...names, ...info];
+    const popis = (parts.length ? parts : [typ0 || cat0]).join(', ');
+    const pozn = [cat0, typ0, ...names, ...msgs].filter(Boolean).join(' | ');
+    return {
+      on: true, date: toISO(L[0].date.match(RE_DATE)), vydej: v < 0, amount: Math.abs(v).toFixed(2),
+      adUcet, adKod, vs, ks: ks.slice(-4), ss, popis, pozn, idPolozky: kod, vypis, bank: 'RB',
+      src: L.map(c => Object.values(c).filter(Boolean).join(' ')).join(' · ').slice(0, 220)
+    };
+  });
+}
+
+function parseStatement(lines, fileName) {
+  const all = lines.map(l => l.text).join('\n');
+  const bank = detectBank(all);
+  const own = findOwnAccount(lines);
+  const vypis = findStatementNo(lines);
+  const totals = findTotals(lines);
+  const warnings = [];
+  if (!bank) warnings.push(`${fileName}: nepoznal jsem banku – zkontroluj sloupec „Účet“.`);
+  let rows = bank === 'RB' ? parseRB(lines, own, vypis) : null;
+  if (!rows || !rows.length) rows = parseGeneric(lines, own, vypis, bank);
+  if (!rows.length) warnings.push(`${fileName}: nenašel jsem žádné pohyby. Pošli mi ukázku tohoto výpisu, doladím rozpoznávání.`);
+  rows.forEach(r => r.file = fileName);
+  return { rows, warnings, bank, own, vypis, totals };
+}
+
+// obecné rozpoznání (KB a další) – podle řádků začínajících datem
+function parseGeneric(lines, own, vypis, bank) {
+  const cols = findColumns(lines);
+
+  // najít začátek tabulky pohybů = první řádek hlavičky
+  let start = lines.findIndex(l => HEADER.test(l.text));
+  if (start < 0) start = 0;
+
+  const blocks = [];
+  let cur = null;
+  for (let i = start + 1; i < lines.length; i++) {
+    const l = lines[i];
+    if (HEADER.test(l.text)) { cur = null; continue; }
+    const dm = l.text.match(RE_DATE);
+    const startsWithDate = dm && l.text.trim().indexOf(dm[0]) <= 2;
+    if (startsWithDate && !STOP.test(l.text)) {
+      cur = { lines: [l] }; blocks.push(cur);
+    } else if (cur) {
+      // souhrnné řádky, patičky a záhlaví další stránky ukončují pohyb
+      if (STOP.test(l.text)) { cur = null; continue; }
+      cur.lines.push(l);
+    }
+  }
+
+  const rows = [];
+  for (const b of blocks) {
+    const text = b.lines.map(l => l.text).join('\n');
+    const date = toISO(text.match(RE_DATE));
+    // částka: hledáme částky v položkách a vezmeme tu nejvíc vpravo na prvních řádcích
+    const amts = [];
+    b.lines.forEach((l, li) => {
+      for (const it of l.items) {
+        RE_AMOUNT.lastIndex = 0; let m;
+        while ((m = RE_AMOUNT.exec(it.s))) amts.push({ v: parseAmount(m[1]), raw: m[1], x: it.x + it.w / 2, li });
+      }
+      // částka rozdělená do více položek – zkusit i celý řádek
+      if (!amts.some(a => a.li === li)) {
+        RE_AMOUNT.lastIndex = 0; let m;
+        while ((m = RE_AMOUNT.exec(l.text))) amts.push({ v: parseAmount(m[1]), raw: m[1], x: 9999, li });
+      }
+    });
+    if (!amts.length) continue;
+    // preferuj částku ve sloupci Připsáno/Odepsáno, jinak tu nejvíc vpravo
+    let amt;
+    if (cols.in != null || cols.out != null) {
+      const near = (a, c) => c != null ? Math.abs(a.x - c) : Infinity;
+      amt = amts.slice().sort((a, b) => Math.min(near(a, cols.in), near(a, cols.out)) - Math.min(near(b, cols.in), near(b, cols.out)))[0];
+    } else {
+      amt = amts.filter(a => a.li === Math.min(...amts.map(x => x.li))).sort((a, b) => b.x - a.x)[0];
+    }
+    let vydej;
+    if (amt.v < 0) vydej = true;
+    else if (/^\+/.test(amt.raw.trim())) vydej = false;
+    else if (cols.in != null && cols.out != null) vydej = Math.abs(amt.x - cols.out) < Math.abs(amt.x - cols.in);
+    else vydej = false;
+
+    // protiúčet
+    let adUcet = '', adKod = '';
+    RE_ACC.lastIndex = 0; let am;
+    while ((am = RE_ACC.exec(text))) {
+      const acc = am[1].replace(/^0+-/, '') + '/' + am[2];
+      if (acc !== own) { adUcet = am[1]; adKod = am[2]; break; }
+    }
+    if (!adUcet) { const ib = text.match(RE_IBAN); if (ib) adUcet = ib[1].replace(/\s/g, ''); }
+
+    const sym = (labels) => {
+      const m = text.match(new RegExp('(?:^|[^A-Za-zÀ-ž])(?:' + labels + ')\\s*[:.]?\\s*(\\d{1,10})', 'i'));
+      return m ? m[1] : '';
+    };
+    let vs = sym('VS|Var(?:iabiln[íi])?\\.?\\s*symbol');
+    let ks = sym('KS|Konst(?:antn[íi])?\\.?\\s*symbol');
+    let ss = sym('SS|Spec(?:ifick[ýy])?\\.?\\s*symbol');
+    if (ks.length > 4) ks = ks.slice(-4);
+
+    // popis = text bez data, částek, účtů a symbolů
+    let popis = text.replace(/\n/g, ' ')
+      .replace(new RegExp(RE_DATE.source, 'g'), ' ')
+      .replace(RE_AMOUNT, ' ').replace(RE_ACC, ' ').replace(RE_IBAN, ' ')
+      .replace(/(?:^|\s)(VS|KS|SS)\s*[:.]?\s*\d+/gi, ' ')
+      .replace(/\b(CZK|Kč)\b/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+
+    rows.push({
+      on: true, date, vydej, amount: Math.abs(amt.v).toFixed(2),
+      adUcet, adKod, vs, ks, ss, popis, pozn: popis, idPolozky: '', vypis, bank,
+      src: text.replace(/\s+/g, ' ').slice(0, 200)
+    });
+  }
+  return rows;
+}
+
+// ---------- UI ----------
+async function handleFiles(list) {
+  for (const f of list) {
+    if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') continue;
+    try {
+      const lines = await pdfLines(f);
+      const res = parseStatement(lines, f.name);
+      state.rows.push(...res.rows);
+      state.warnings.push(...res.warnings);
+      // kontrola proti součtům uvedeným ve výpisu
+      let check = '';
+      const sum = v => res.rows.filter(r => r.vydej === v).reduce((s, r) => s + parseFloat(r.amount), 0);
+      const fmt = n => n.toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const bad = [];
+      if (res.totals.in != null && Math.abs(sum(false) - res.totals.in) > 0.005) bad.push(`příjmy ${fmt(sum(false))} místo ${fmt(res.totals.in)}`);
+      if (res.totals.out != null && Math.abs(sum(true) - res.totals.out) > 0.005) bad.push(`výdaje ${fmt(sum(true))} místo ${fmt(res.totals.out)}`);
+      if (bad.length) state.warnings.push(`${f.name}: součty nesedí s výpisem – ${bad.join(', ')}. Zkontroluj pohyby.`);
+      else if (res.totals.in != null || res.totals.out != null) check = ' · ✓ součty sedí s výpisem';
+      state.files.push(`${f.name} · ${res.bank || '?'} · výpis ${res.vypis || '?'} · ${res.rows.length} pohybů${check}`);
+      state.raw.push(`===== ${f.name} =====\n` + lines.map(l => l.text).join('\n'));
+      if (!lines.length) state.warnings.push(`${f.name}: PDF neobsahuje text (asi je naskenované).`);
+    } catch (e) {
+      state.warnings.push(`${f.name}: nepodařilo se přečíst (${e.message}).`);
+    }
+  }
+  state.rows.sort((a, b) => a.date.localeCompare(b.date));
+  render();
+}
+
+function render() {
+  $('files').innerHTML = state.files.map(f => `<span class="chip">${esc(f)}</span>`).join('');
+  $('warnings').innerHTML = state.warnings.map(w => `<div class="warn">${esc(w)}</div>`).join('');
+  $('raw').textContent = state.raw.join('\n\n');
+  const tb = $('rows');
+  if (!state.rows.length) {
+    tb.innerHTML = '<tr><td colspan="13" class="empty">Zatím žádné pohyby. Nahraj PDF výpis.</td></tr>';
+  } else {
+    tb.innerHTML = state.rows.map((r, i) => `
+      <tr data-i="${i}" class="${r.on ? '' : 'off'}">
+        <td><input type="checkbox" data-k="on" ${r.on ? 'checked' : ''}></td>
+        <td class="doklad"></td>
+        <td><input type="date" data-k="date" value="${esc(r.date)}"></td>
+        <td class="dir"><select data-k="vydej" class="${r.vydej ? 'out' : 'in'}">
+          <option value="0" ${r.vydej ? '' : 'selected'}>Příjem</option>
+          <option value="1" ${r.vydej ? 'selected' : ''}>Výdej</option></select></td>
+        <td class="num"><input data-k="amount" value="${esc(r.amount)}" inputmode="decimal"></td>
+        <td><input data-k="adUcet" value="${esc(r.adUcet)}" maxlength="34"></td>
+        <td><input data-k="adKod" value="${esc(r.adKod)}" maxlength="11"></td>
+        <td><input data-k="vs" value="${esc(r.vs)}" maxlength="20"></td>
+        <td><input data-k="ks" value="${esc(r.ks)}" maxlength="4"></td>
+        <td><input data-k="ss" value="${esc(r.ss)}" maxlength="20"></td>
+        <td><input data-k="popis" value="${esc(r.popis)}"><div class="src" title="${esc(r.src)}">${esc(r.src)}</div></td>
+        <td><input data-k="vypis" value="${esc(r.vypis)}" inputmode="numeric"></td>
+        <td><select data-k="bank"><option value="KB" ${r.bank === 'KB' ? 'selected' : ''}>KB</option><option value="RB" ${r.bank === 'RB' ? 'selected' : ''}>RB</option></select></td>
+      </tr>`).join('');
+  }
+  updateTotals();
+}
+function updateTotals() {
+  const on = state.rows.filter(r => r.on);
+  const sum = v => on.filter(r => r.vydej === v).reduce((s, r) => s + (parseFloat(String(r.amount).replace(/\s/g, '').replace(',', '.')) || 0), 0);
+  const f = n => n.toLocaleString('cs-CZ', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  $('totals').innerHTML = state.rows.length
+    ? `<span>Pohybů: <b>${on.length}</b> / ${state.rows.length}</span><span>Příjmy: <b>${f(sum(false))}</b></span><span>Výdaje: <b>${f(sum(true))}</b></span>`
+    : '';
+  // čísla dokladů do tabulky + kontrola, že jsou vyplněná a vejdou se do 10 znaků
+  const { nums } = assignNumbers();
+  document.querySelectorAll('#rows tr[data-i]').forEach(tr => {
+    const r = state.rows[+tr.dataset.i];
+    tr.querySelector('.doklad').textContent = nums.get(r) || (r.on ? '—' : '');
+  });
+  const missing = [...new Set(on.filter(r => !nums.has(r)).map(r => SERIES_NAME[seriesOf(r)]))];
+  const tooLong = [...nums.values()].some(n => n.length > 10);
+  let problem = '';
+  if (missing.length) problem = `Vyplň první číslo dokladu: ${missing.join(', ')}.`;
+  else if (tooLong) problem = 'Číslo dokladu může mít nejvýš 10 znaků.';
+  if (problem) $('totals').innerHTML += `<span class="warn" style="margin:0;padding:4px 10px">${esc(problem)}</span>`;
+  $('download').disabled = !on.length || !!problem;
+  $('clear').disabled = !state.rows.length;
+  $('pick').disabled = !state.rows.length;
+  if (!state.rows.length) $('pick').value = 'all';
+}
+$('rows').addEventListener('input', onEdit);
+$('rows').addEventListener('change', onEdit);
+function onEdit(e) {
+  const tr = e.target.closest('tr[data-i]'); if (!tr) return;
+  const r = state.rows[+tr.dataset.i], k = e.target.dataset.k;
+  if (k === 'on') { r.on = e.target.checked; tr.className = r.on ? '' : 'off'; }
+  else if (k === 'vydej') { r.vydej = e.target.value === '1'; e.target.className = r.vydej ? 'out' : 'in'; }
+  else r[k] = e.target.value;
+  updateTotals();
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
+
+// ---------- XML pro Money S3 (banDoklType, pořadí elementů dle XSD) ----------
+function x(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c])); }
+function el(name, val, ind = '\t\t\t') { return val === '' || val == null ? '' : `${ind}<${name}>${x(val)}</${name}>\n`; }
+function buildXML() {
+  const zk = { KB: $('zkratKB').value.trim(), RB: $('zkratRB').value.trim() };
+  const prkont = { P: $('prkont_P').value.trim(), V: $('prkont_V').value.trim() };
+  const { nums } = assignNumbers();
+  const now = new Date(), pad = n => String(n).padStart(2, '0');
+  const d = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const t = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  let out = `<?xml version="1.0" encoding="UTF-8"?>\n<MoneyData description="bankovní doklady z PDF výpisů" ExpDate="${d}" ExpTime="${t}">\n\t<SeznamBankDokl>\n`;
+  for (const r of state.rows.filter(r => r.on)) {
+    const amount = (parseFloat(String(r.amount).replace(/\s/g, '').replace(',', '.')) || 0).toFixed(2);
+    const popis = (r.popis || (r.vydej ? 'Platba' : 'Příjem')).slice(0, 50);
+    out += '\t\t<BankDokl>\n';
+    out += el('Vydej', r.vydej ? '1' : '0');
+    out += el('Doklad', nums.get(r));
+    out += el('Popis', popis);
+    out += el('DatUcPr', r.date) + el('DatVyst', r.date) + el('DatPlat', r.date) + el('DatPln', r.date);
+    out += el('Vypis', String(r.vypis || '').replace(/\D/g, ''));
+    out += el('IDPolozky', (r.idPolozky || '').slice(0, 31));
+    out += el('AdUcet', r.adUcet) + el('AdKod', r.adKod);
+    out += el('VarSym', r.vs) + el('KonSym', r.ks) + el('SpecSym', r.ss);
+    out += el('PrKont', prkont[r.vydej ? 'V' : 'P']);
+    out += `\t\t\t<SouhrnDPH>\n\t\t\t\t<Zaklad0>${amount}</Zaklad0>\n\t\t\t</SouhrnDPH>\n`;
+    out += el('Celkem', amount); // XSD ho vyžaduje, Money si ho při importu dopočítá
+    // celé údaje z výpisu (popis je v Money omezený na 50 znaků)
+    const pozn = r.pozn && r.pozn !== popis ? r.pozn : (r.popis && r.popis.length > 50 ? r.popis : '');
+    out += el('Pozn', pozn);
+    const z = zk[r.bank];
+    if (z) out += `\t\t\t<Ucet>\n\t\t\t\t<Zkrat>${x(z)}</Zkrat>\n\t\t\t</Ucet>\n`;
+    out += '\t\t</BankDokl>\n';
+  }
+  return out + '\t</SeznamBankDokl>\n</MoneyData>\n';
+}
+$('download').addEventListener('click', () => {
+  const blob = new Blob([buildXML()], { type: 'application/xml' });
+  const a = document.createElement('a');
+  const dates = state.rows.filter(r => r.on).map(r => r.date).sort();
+  a.href = URL.createObjectURL(blob);
+  a.download = `bankovni-doklady_${dates[0] || ''}_${dates[dates.length - 1] || ''}.xml`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  // příští výpis naváže na poslední použité číslo
+  const { next } = assignNumbers();
+  const used = new Set(state.rows.filter(r => r.on).map(seriesOf));
+  used.forEach(k => { $('cislo' + k).value = next[k]; });
+  saveSettings();
+  alert(`XML staženo. Čísla prvních dokladů pro příští výpis: ${[...used].map(k => `${SERIES_NAME[k]} ${next[k]}`).join(', ')}.`);
+  Object.assign(state, { rows: [], files: [], raw: [], warnings: [] }); render();
+});
+$('clear').addEventListener('click', () => {
+  Object.assign(state, { rows: [], files: [], raw: [], warnings: [] }); render();
+});
+// např. když se do Money napoprvé dostaly jen výdaje – stáhnout znovu jen příjmy
+$('pick').addEventListener('change', e => {
+  const v = e.target.value;
+  state.rows.forEach(r => r.on = v === 'all' || (v === 'out') === r.vydej);
+  render();
+});
+
+// drag & drop
+const drop = $('drop');
+drop.addEventListener('click', () => $('file').click());
+drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') $('file').click(); });
+$('file').addEventListener('change', e => { handleFiles([...e.target.files]); e.target.value = ''; });
+['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); if (ev === 'drop' || e.target === drop) drop.classList.remove('over'); }));
+document.addEventListener('drop', e => handleFiles([...e.dataTransfer.files]));
+
+loadSettings();
+render();
+window.__test = { parseStatement, buildXML, state, handleFiles, render };
+</script>
+</body>
+</html>
