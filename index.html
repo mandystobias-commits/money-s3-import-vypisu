@@ -263,14 +263,17 @@ function parseAmount(s) {
   const n = parseFloat(s.replace(/[^\d,.]/g, '').replace(',', '.'));
   return neg ? -n : n;
 }
+// podle názvu banky v hlavičce/patičce – kódy bank (/0100, /5500) se objevují i u protiúčtů
 function detectBank(text) {
-  if (/Raiffeisen|\/\s?5500\b|RZBC/i.test(text)) return 'RB';
-  if (/Komer[čc]n[íi]\s+banka|KOMBCZPP|\/\s?0100\b/i.test(text)) return 'KB';
+  const kb = text.search(/Komer[čc]n[íi]\s+banka|KOMBCZPP/i);
+  const rb = text.search(/Raiffeisenbank|RZBCCZPP/i);
+  if (kb >= 0 && (rb < 0 || kb < rb)) return 'KB';
+  if (rb >= 0) return 'RB';
   return '';
 }
 function findOwnAccount(lines) {
   for (const l of lines.slice(0, 40)) {
-    if (/(č[íi]slo\s+[úu][čc]tu|[úu][čc]et\s*:|IBAN)/i.test(l.text)) {
+    if (/(č[íi]slo\s+[úu][čc]tu|k\s+[úu][čc]tu|[úu][čc]et\s*:|IBAN)/i.test(l.text)) {
       RE_ACC.lastIndex = 0; const m = RE_ACC.exec(l.text);
       if (m) return m[1].replace(/^0+-/, '') + '/' + m[2];
     }
@@ -309,10 +312,96 @@ function findTotals(lines) {
     }
     return null;
   };
+  // KB: „Obraty na účtu  703 698,01  -590 177,15“ (připsáno, odepsáno)
+  for (const l of lines) {
+    if (!/Obraty\s+na\s+[úu][čc]tu/i.test(l.text)) continue;
+    const a = [...l.text.matchAll(RE_AMOUNT)].map(m => Math.abs(parseAmount(m[1])));
+    if (a.length >= 2) return { in: a[0], out: a[1] };
+  }
   return {
     in: pick(/(p[řr][íi]jmy\s+celkem|celkem\s+p[řr]ips[áa]no|kreditn[íi]\s+obrat|obrat\s+kredit)/i),
     out: pick(/(v[ýy]daje\s+celkem|celkem\s+odeps[áa]no|debetn[íi]\s+obrat|obrat\s+debet)/i)
   };
+}
+
+// Komerční banka: sloupce Datum | Popis transakce | Název protiúčtu / Protiúčet | VS/KS/SS | Připsáno/Odepsáno.
+// VS, KS a SS jsou pod sebou bez popisků a zarovnané vpravo – které je které, poznáme podle výšky v řádku.
+function parseKB(lines, own, vypis) {
+  const hdr = lines.find(l => /Popis\s+transakce/i.test(l.text) && /Připsáno/i.test(l.text));
+  if (!hdr) return null;
+  const find = (l, re) => l.items.find(i => re.test(i.s.trim()));
+  const cPopis = find(hdr, /^Popis/i), cName = find(hdr, /^Název/i), cVS = find(hdr, /^VS$/i), cAmt = find(hdr, /^Připsáno/i);
+  if (!cPopis || !cName || !cVS || !cAmt) return null;
+  const hdr2 = lines[lines.indexOf(hdr) + 1];
+  const cKS = hdr2 && find(hdr2, /^KS$/i);
+  const step = cKS ? cVS.y - cKS.y : 9.2;
+  const symRight = cVS.x + cVS.w, amtRight = cAmt.x + cAmt.w;
+  const colOf = it => {
+    const r = it.x + it.w;
+    if (Math.abs(r - amtRight) < 6) return 'amt';
+    if (Math.abs(r - symRight) < 6 && it.x > cName.x + 100) return 'sym';
+    if (it.x < cPopis.x - 4) return 'date';
+    if (it.x < cName.x - 4) return 'popis';
+    return 'name';
+  };
+  const isDate = s => /^\d{1,2}\.\s?\d{1,2}\.\s?\d{4}$/.test(s.trim());
+  // za konečným zůstatkem je rekapitulace a tabulka zůstatků po dnech (datum + částka) – tam už pohyby nejsou
+  const END_KB = /KONEČNÝ ZŮSTATEK|Rekapitulace transakcí/i;
+
+  const blocks = []; let cur = null;
+  for (const l of lines.slice(lines.indexOf(hdr) + 1)) {
+    if (END_KB.test(l.text)) break;
+    if (/Pokračování na další straně/i.test(l.text)) { cur = null; continue; }
+    const c = { y: l.y, date: '', popis: '', name: '', amt: '', sym: [] };
+    for (const it of l.items) {
+      const k = colOf(it);
+      if (k === 'sym') c.sym.push(it);
+      else c[k] = (c[k] ? c[k] + ' ' : '') + it.s.trim();
+    }
+    RE_AMOUNT.lastIndex = 0;
+    if (isDate(c.date) && RE_AMOUNT.test(c.amt)) { cur = [c]; blocks.push(cur); continue; }
+    if (!cur) continue;
+    // text v prvním sloupci, který není datum (záhlaví, patička, souhrn) = konec pohybu
+    if (c.date && !isDate(c.date)) { cur = null; continue; }
+    cur.push(c);
+  }
+
+  const GENERIC = /^((OKAMŽITÁ\s+)?(ODCHOZÍ|PŘÍCHOZÍ)\s+ÚHRADA|TRANSAKCE PLATEBNÍ KARTOU|ODEPSANÁ INKASNÍ PLATBA)$/i;
+  return blocks.map(L => {
+    RE_AMOUNT.lastIndex = 0;
+    const v = parseAmount(RE_AMOUNT.exec(L[0].amt)[1]);
+    const sym = ['', '', ''];
+    for (const c of L) for (const it of c.sym) {
+      const i = Math.round((L[0].y - it.y) / step);
+      const s = it.s.replace(/\s/g, '');
+      if (i >= 0 && i < 3 && !sym[i] && /^\d+$/.test(s)) sym[i] = s;
+    }
+    const title = L[0].popis;
+    const rest = L.slice(1).map(c => c.popis).filter(Boolean);
+    const idPolozky = (rest.find(t => /^\d{3}-\d/.test(t)) || '').slice(0, 31);
+    const mi = rest.findIndex(t => /^Zpráva pro příjemce/i.test(t));
+    const msg = mi >= 0 ? rest.slice(mi + 1).join(' ') : '';
+    const nameLines = L.map(c => c.name).filter(Boolean);
+    let adUcet = '', adKod = '';
+    const names = [];
+    for (const t of nameLines) {
+      RE_ACC.lastIndex = 0; const m = RE_ACC.exec(t);
+      if (m && !adUcet && (m[1].replace(/^0+-/, '') + '/' + m[2]) !== own) { adUcet = m[1]; adKod = m[2]; }
+      // číslo karty „4125 01** **** 5460 VISA“ a interní účty banky (dlouhé číslo/kód) vynechat
+      else if (!m && !/\*{2,}/.test(t) && !/^\d{11,}\/\d{4}$/.test(t)) names.push(t);
+    }
+    // u karet obchodník a místo, jinak protistrana + vlastní název platby + zpráva pro příjemce
+    let parts = /PLATEBNÍ KARTOU/i.test(title) ? names : [...names, GENERIC.test(title) ? '' : title, msg];
+    parts = parts.filter((p, i) => p && parts.findIndex(q => q && q.toLowerCase() === p.toLowerCase()) === i);
+    return {
+      on: true, date: toISO(L[0].date.match(RE_DATE)), vydej: v < 0, amount: Math.abs(v).toFixed(2),
+      adUcet, adKod, vs: sym[0], ks: sym[1].slice(-4), ss: sym[2],
+      popis: (parts.length ? parts : [title]).join(', '),
+      pozn: [title, ...rest, ...nameLines].join(' | '),
+      idPolozky, vypis, bank: 'KB',
+      src: L.map(c => [c.date, c.popis, c.name, c.sym.map(i => i.s).join(' '), c.amt].filter(Boolean).join(' ')).join(' · ').slice(0, 220)
+    };
+  });
 }
 
 // Raiffeisenbank: tabulka se sloupci Datum | Kategorie | Typ transakce | VS/KS/SS | Poplatek | Částka,
@@ -396,7 +485,7 @@ function parseStatement(lines, fileName) {
   const totals = findTotals(lines);
   const warnings = [];
   if (!bank) warnings.push(`${fileName}: nepoznal jsem banku – zkontroluj sloupec „Účet“.`);
-  let rows = bank === 'RB' ? parseRB(lines, own, vypis) : null;
+  let rows = bank === 'RB' ? parseRB(lines, own, vypis) : bank === 'KB' ? parseKB(lines, own, vypis) : null;
   if (!rows || !rows.length) rows = parseGeneric(lines, own, vypis, bank);
   if (!rows.length) warnings.push(`${fileName}: nenašel jsem žádné pohyby. Pošli mi ukázku tohoto výpisu, doladím rozpoznávání.`);
   rows.forEach(r => r.file = fileName);

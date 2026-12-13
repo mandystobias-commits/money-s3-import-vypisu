@@ -20,7 +20,7 @@ Vznikla pro účty, u kterých banka nenabízí export ve formátu GPC/ABO a Mon
 | Banka | Stav |
 | --- | --- |
 | Raiffeisenbank | ✅ ověřeno na skutečném výpisu |
-| Komerční banka | ⚠️ obecné rozpoznávání, na skutečném výpisu zatím neověřeno |
+| Komerční banka | ✅ ověřeno na skutečném výpisu |
 
 Máš výpis z jiné banky nebo ti něco nesedí? Založ issue a přilož ukázku výpisu se začerněnými osobními údaji.
 
@@ -42,7 +42,7 @@ Před prvním importem si udělej zálohu agendy.
 Celá aplikace je jeden soubor [`index.html`](index.html) bez sestavování a bez závislostí kromě PDF.js z CDN.
 
 - PDF.js vytáhne text i s pozicemi na stránce.
-- U výpisů z Raiffeisenbank se pohyby rozpoznávají podle sloupců v záhlaví tabulky. U ostatních bank se použije obecné rozpoznávání podle řádků, které začínají datem.
+- U výpisů z Raiffeisenbank a Komerční banky se pohyby rozpoznávají podle sloupců v záhlaví tabulky. U KB jsou VS, KS a SS pod sebou bez popisků, takže se poznají podle výšky v řádku. U ostatních bank se použije obecné rozpoznávání podle řádků, které začínají datem.
 - XML má pořadí elementů podle typu `banDoklType` ze schémat Money S3.
 
 Spuštění u sebe: stačí otevřít `index.html` v prohlížeči.
