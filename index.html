@@ -58,6 +58,11 @@
   details { margin-top: 12px; } summary { cursor: pointer; color: var(--muted); font-size: 13px; }
   pre { white-space: pre-wrap; font-size: 12px; max-height: 320px; overflow: auto; background: var(--bg); padding: 8px; border-radius: 6px; }
   .empty { color: var(--muted); text-align: center; padding: 24px; }
+  .get { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 0 0 20px; font-size: 13px; color: var(--muted); }
+  .get a { color: var(--accent); }
+  .get a.btn { font-size: 15px; font-weight: 600; text-decoration: none; border: 1px solid var(--accent); border-radius: 8px; padding: 8px 14px; }
+  .get details { margin: 0; flex-basis: 100%; }
+  .get details p { margin: 6px 0 0; max-width: 70ch; }
   .help { color: var(--muted); font-size: 13px; }
   .help ol { margin: 6px 0 0; padding-left: 20px; }
 </style>
@@ -66,6 +71,17 @@
 <main>
   <h1>Bankovní výpisy do Money S3</h1>
   <p class="sub">PDF výpis z Komerční banky nebo Raiffeisenbank převede na XML pro import bankovních dokladů. Vše běží jen v tomto prohlížeči, nic se nikam neodesílá.</p>
+
+  <!-- web -->
+  <div class="get">
+    <a class="btn" href="stahnout/Prevodnik-vypisu.exe" download>Stáhnout aplikaci pro Windows</a>
+    <span>Funguje bez internetu a nic se neinstaluje. Na Macu nebo Linuxu použij <a href="stahnout/Prevodnik-vypisu.html" download>verzi v jednom HTML souboru</a>.</span>
+    <details>
+      <summary>Windows hlásí neznámou aplikaci?</summary>
+      <p>Program nemá placený podpis vydavatele, proto ho Windows při prvním spuštění může zastavit. Klikni na <i>Další informace</i> a pak <i>Přesto spustit</i>. Když to na tvém počítači nejde, použij HTML soubor, který umí totéž. Nastavení a čísla dokladů si aplikace pamatuje zvlášť, takže je v ní napoprvé vyplň znovu.</p>
+    </details>
+  </div>
+  <!-- /web -->
 
   <section class="panel">
     <div class="drop" id="drop" tabindex="0" role="button">
@@ -162,7 +178,12 @@
 <script>
 const WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 // Worker přes blob, aby to fungovalo i při otevření souboru z disku (file://)
-const workerReady = fetch(WORKER_URL).then(r => r.blob()).then(b => {
+// (offline verze má worker vložený přímo ve stránce, viz build/build.ps1)
+const inlineWorker = document.getElementById('pdf-worker');
+const workerReady = (inlineWorker
+  ? Promise.resolve(new Blob([inlineWorker.textContent], { type: 'text/javascript' }))
+  : fetch(WORKER_URL).then(r => r.blob())
+).then(b => {
   pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(b);
 }).catch(() => { pdfjsLib.GlobalWorkerOptions.workerSrc = WORKER_URL; });
 
@@ -213,7 +234,7 @@ function assignNumbers() {
 // ---------- čtení PDF ----------
 async function pdfLines(file) {
   await workerReady;
-  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+  const pdf = await pdfjsLib.getDocument({ data: await file.arrayBuffer(), isEvalSupported: false }).promise;
   const lines = [];
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
